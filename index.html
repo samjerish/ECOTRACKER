@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EcoTrack - Student Carbon Footprint Tracker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script type="module">
+        // Removed all Firebase imports
+
+    window.addEventListener('DOMContentLoaded', () => {
+        // --- LOCAL STORAGE HELPERS ---
+        function getLocalData(key, defaultValue) {
+            try {
+                const item = localStorage.getItem(key);
+                return item ? JSON.parse(item) : defaultValue;
+            } catch (error) {
+                console.error("Error reading from local storage", error);
+                return defaultValue;
+            }
+        }
+
+        function saveLocalData(key, value) {
+            try {
+                localStorage.setItem(key, JSON.stringify(value));
+            } catch (error) {
+                console.error("Error saving to local storage", error);
+            }
+        }
+
+        // --- DOM ELEMENTS ---
+        const welcomeContainer = document.getElementById('welcomeContainer');
+        const nameForm = document.getElementById('nameForm');
+        const userNameInput = document.getElementById('userNameInput');
+        const nameError = document.getElementById('nameError');
+        
+        const appContainer = document.getElementById('appContainer');
+        const welcomeHeader = document.getElementById('welcomeHeader');
+        const resetUserBtn = document.getElementById('resetUserBtn');
+        
+        const activityForm = document.getElementById('activityForm');
+        const carOptions = document.getElementById('carOptions');
+        const planeOptions = document.getElementById('planeOptions');
+        const totalFootprintEl = document.getElementById('totalFootprint');
+        const activityLogEl = document.getElementById('activityLog');
+        const achievementsEl = document.getElementById('achievements');
+        const geminiTipsBtn = document.getElementById('geminiTipsBtn');
+        const geminiTipsResult = document.getElementById('geminiTipsResult');
+        const geminiTipsLoading = document.getElementById('geminiTipsLoading');
+        const toast = document.getElementById('toast');
+        const toastMessage = document.getElementById('toastMessage');
+        const footprintChartCtx = document.getElementById('footprintChart').getContext('2d');
+        let footprintChart;
+
+        // --- EMISSION FACTORS (kg CO2 per km) ---
+        const EMISSION_FACTORS = {
+            'car-gasoline': 0.17, 'car-diesel': 0.16, 'car-electric': 0.04,
+            'plane-short': 0.25, 'plane-medium': 0.18, 'plane-long': 0.15,
+            'bus': 0.08, 'train': 0.03, 'cycling': 0, 'walking': 0
+        };
+
+        // --- ACHIEVEMENTS ---
+        const ACHIEVEMENTS = {
+            'first_log': { name: 'Eco-Starter', description: 'Log your first activity!', icon: '🌱' },
+            'eco_warrior': { name: 'Eco Warrior', description: 'Log 5 eco-friendly trips (walk/cycle).', icon: '🚴' },
+            'public_transport_pro': { name: 'Transit Pro', description: 'Log 10 public transport trips.', icon: '🚌' },
+            'low_carbon_month': { name: 'Low Carbon Leader', description: 'Keep your total footprint under 100kg CO2.', icon: '🌍' }
+        };
+
+        // --- HELPER FUNCTIONS ---
+        function showToast(message, isError = false) {
+            toastMessage.textContent = message;
+            toast.classList.remove('bg-green-600', 'bg-red-600', 'translate-x-[120%]');
+            toast.classList.add(isError ? 'bg-red-600' : 'bg-green-600');
+            setTimeout(() => {
+                toast.classList.add('translate-x-[120%]');
+            }, 3000);
+        }
+
+        // --- APP INITIALIZATION ---
+        
+        function initializeApp(userName) {
+            // Show main app, hide welcome screen
+            welcomeContainer.classList.add('hidden');
+            appContainer.classList.remove('hidden');
+            
+            // Personalize header
+            welcomeHeader.textContent = `Welcome, ${userName}!`;
+            
+            // Load all data from local storage
+            loadAppState();
+        }
+
+        // Load all data from local storage
+        function loadAppState() {
+            const totalFootprint = getLocalData('ecoTotalFootprint', 0);
+            const achievements = getLocalData('ecoAchievements', []);
+            const activities = getLocalData('ecoActivities', []);
+
+            totalFootprintEl.textContent = `${(totalFootprint || 0).toFixed(2)} kg CO2`;
+            updateAchievementsUI(achievements);
+            renderActivities(activities);
+            updateChart(activities);
+        }
+
+        // --- APP LOGIC ---
+
+        activityForm.transportType.addEventListener('change', e => {
+            carOptions.classList.toggle('hidden', e.target.value !== 'car');
+            planeOptions.classList.toggle('hidden', e.target.value !== 'plane');
+        });
+        
+        activityForm.addEventListener('submit', async e => {
+            e.preventDefault();
+
+            const distance = parseFloat(activityForm.distance.value);
+            if (isNaN(distance) || distance <= 0) {
+                showToast('Please enter a valid distance.', true);
+                return;
+            }
+
+            let emissionKey = activityForm.transportType.value;
+            if (emissionKey === 'car') emissionKey += '-' + activityForm.carType.value;
+            else if (emissionKey === 'plane') emissionKey += '-' + activityForm.planeType.value;
+            
+            const carbonFootprint = distance * (EMISSION_FACTORS[emissionKey] || 0);
+
+            try {
+                // Get current data from local storage
+                const currentActivities = getLocalData('ecoActivities', []);
+                const currentTotalFootprint = getLocalData('ecoTotalFootprint', 0);
+
+                // Create new activity
+                const newActivity = {
+                    transportType: activityForm.transportType.value, 
+                    distance, 
+                    carbonFootprint,
+                    timestamp: new Date().toISOString() // Use ISO string for timestamp
+                };
+
+                // Add new data
+                const updatedActivities = [newActivity, ...currentActivities]; // Add to beginning
+                const updatedTotalFootprint = currentTotalFootprint + carbonFootprint;
+
+                // Save updated data
+                saveLocalData('ecoActivities', updatedActivities);
+                saveLocalData('ecoTotalFootprint', updatedTotalFootprint);
+
+                // Update UI
+                totalFootprintEl.textContent = `${updatedTotalFootprint.toFixed(2)} kg CO2`;
+                renderActivities(updatedActivities);
+                updateChart(updatedActivities);
+                
+                activityForm.reset();
+                carOptions.classList.add('hidden');
+                planeOptions.classList.add('hidden');
+                showToast(`Activity logged! +${carbonFootprint.toFixed(2)} kg CO2`, false);
+                
+                // Check achievements after logging
+                await checkAchievements();
+            } catch (error) {
+                console.error("Error logging activity:", error);
+                showToast('Failed to log activity. Check console for details.', true);
+            }
+        });
+
+        function renderActivities(activities) {
+            activities = activities.sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
+                                        
+            activityLogEl.innerHTML = activities.length ? '' : '<li class="text-gray-500 text-center">No activities logged yet.</li>';
+            
+            activities.forEach(act => {
+                const li = document.createElement('li');
+                li.className = 'flex justify-between items-center p-3 bg-gray-50 rounded-lg shadow-sm';
+                li.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <span class="text-sm">${new Date(act.timestamp).toLocaleDateString()}</span>
+                        <span class="font-medium">${act.transportType.charAt(0).toUpperCase() + act.transportType.slice(1)}</span>
+                        <span class="text-sm text-gray-600">(${act.distance} km)</span>
+                    </div>
+                    <span class="font-semibold text-green-700">+${act.carbonFootprint.toFixed(2)} kg CO2</span>`;
+                activityLogEl.appendChild(li);
+            });
+        }
+
+        async function checkAchievements() {
+            try {
+                const totalFootprint = getLocalData('ecoTotalFootprint', 0);
+                const activities = getLocalData('ecoActivities', []);
+                const currentAchievements = getLocalData('ecoAchievements', []);
+                
+                const newAchievements = [];
+
+                // 1. First Log
+                if (activities.length >= 1 && !currentAchievements.includes('first_log')) {
+                    newAchievements.push('first_log');
+                }
+
+                // 2. Eco Warrior (5+ walk/cycle)
+                const ecoTrips = activities.filter(a => ['walking', 'cycling'].includes(a.transportType)).length;
+                if (ecoTrips >= 5 && !currentAchievements.includes('eco_warrior')) {
+                    newAchievements.push('eco_warrior');
+                }
+
+                // 3. Transit Pro (10+ bus/train)
+                const publicTrips = activities.filter(a => ['bus', 'train'].includes(a.transportType)).length;
+                if (publicTrips >= 10 && !currentAchievements.includes('public_transport_pro')) {
+                    newAchievements.push('public_transport_pro');
+                }
+                
+                // 4. Low Carbon Month (Simplified: total footprint < 100)
+                if (totalFootprint < 100 && !currentAchievements.includes('low_carbon_month')) {
+                    newAchievements.push('low_carbon_month');
+                }
+
+                // If new achievements were found, update local storage and UI
+                if (newAchievements.length > 0) {
+                    const updatedAchievements = [...currentAchievements, ...newAchievements];
+                    saveLocalData('ecoAchievements', updatedAchievements);
+                    updateAchievementsUI(updatedAchievements); // Update UI
+                    
+                    const firstNew = ACHIEVEMENTS[newAchievements[0]];
+                    showToast(`🎉 Achievement Unlocked: ${firstNew.name}!`, false);
+                }
+            } catch (error) {
+                console.error("Error checking achievements:", error);
+            }
+        }
+
+        function updateAchievementsUI(achievedIds = []) {
+            achievementsEl.innerHTML = '';
+            for (const id in ACHIEVEMENTS) {
+                const achievement = ACHIEVEMENTS[id];
+                const isAchieved = achievedIds.includes(id);
+                
+                const div = document.createElement('div');
+                div.className = `p-3 rounded-lg flex items-center space-x-3 transition-all ${isAchieved ? 'bg-green-50 border-green-200 border' : 'bg-gray-100 opacity-60'}`;
+                div.innerHTML = `
+                    <span class="text-3xl">${achievement.icon}</span>
+                    <div>
+                        <p class="font-semibold ${isAchieved ? 'text-green-800' : 'text-gray-700'}">${achievement.name}</p>
+                        <p class="text-sm ${isAchieved ? 'text-green-600' : 'text-gray-500'}">${achievement.description}</p>
+                    </div>`;
+                achievementsEl.appendChild(div);
+            }
+        }
+
+        function updateChart(activities) {
+            const transportData = activities.reduce((acc, act) => {
+                const type = act.transportType.charAt(0).toUpperCase() + act.transportType.slice(1);
+                acc[type] = (acc[type] || 0) + act.carbonFootprint;
+                return acc;
+            }, {});
+            
+            if (footprintChart) footprintChart.destroy();
+            
+            footprintChart = new Chart(footprintChartCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: Object.keys(transportData),
+                    datasets: [{
+                        label: 'Carbon Footprint (kg CO2)',
+                        data: Object.values(transportData),
+                        backgroundColor: [
+                            '#4CAF50', // Green (Walking/Cycling)
+                            '#FFC107', // Yellow (Bus)
+                            '#2196F3', // Blue (Train)
+                            '#F44336', // Red (Car)
+                            '#9C27B0', // Purple (Plane)
+                            '#009688', // Teal
+                            '#FF9800'  // Orange
+                        ],
+                        borderColor: '#fff',
+                        borderWidth: 2
+                    }]
+                },
+                options: { 
+                    responsive: true, 
+                    plugins: { 
+                        legend: { position: 'top' }, 
+                        title: { display: true, text: 'Footprint by Transport Type' } 
+                    } 
+                }
+            });
+        }
+
+        // --- GEMINI API FUNCTIONS ---
+        async function fetchWithBackoff(url, options, retries = 3, delay = 1000) {
+            try {
+                const response = await fetch(url, options);
+                if (!response.ok) {
+                    if (response.status >= 500 && retries > 0) {
+                        await new Promise(res => setTimeout(res, delay));
+                        return fetchWithBackoff(url, options, retries - 1, delay * 2);
+                    }
+                    throw new Error(`API Error: ${response.status} ${response.statusText}`);
+                }
+                return await response.json();
+            } catch (error) {
+                if (retries > 0) {
+                    await new Promise(res => setTimeout(res, delay));
+                    return fetchWithBackoff(url, options, retries - 1, delay * 2);
+                }
+                throw error;
+            }
+        }
+
+        async function getEcoTips() {
+            geminiTipsBtn.disabled = true;
+            geminiTipsLoading.classList.remove('hidden');
+            geminiTipsResult.innerHTML = '';
+
+            try {
+                const activities = getLocalData('ecoActivities', []);
+                if (activities.length < 3) {
+                    geminiTipsResult.textContent = "Log at least 3 activities to get personalized tips. Keep going!";
+                    return;
+                }
+                
+                const activitySummary = activities.slice(0, 10).map(a => 
+                    `- ${a.transportType} (${a.distance} km, ${a.carbonFootprint.toFixed(2)} kg CO2)`
+                ).join('\n');
+
+                const systemPrompt = "You are an eco-coach for a student using a carbon footprint tracking app. Your tone is encouraging, friendly, and helpful. Provide 2-3 actionable, personalized, and concise (1-2 sentences each) tips for them to reduce their carbon footprint based on their recent activities. Do not just list facts, make them personal suggestions. Start with a brief positive observation (1 sentence). Format the tips as a bulleted list (e.g., using * or -).";
+                const userQuery = `Here are my recent activities:\n${activitySummary}\n\nWhat are 2-3 personalized tips you can give me to reduce my footprint?`;
+                
+                const apiKey = ""; // API key is injected by the environment
+                const apiUrl = `https://generativelace.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+                const payload = {
+                    contents: [{ parts: [{ text: userQuery }] }],
+                    systemInstruction: {
+                        parts: [{ text: systemPrompt }]
+                    },
+                };
+
+                const data = await fetchWithBackoff(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) {
+                    geminiTipsResult.textContent = text;
+                } else {
+                    console.error("Gemini Response Error:", data);
+                    throw new Error("Could not parse AI response.");
+                }
+
+            } catch (error) {
+                console.error("Error getting Eco Tips:", error);
+                geminiTipsResult.textContent = "Sorry, I couldn't get any tips right now. Please try again later.";
+            } finally {
+                geminiTipsBtn.disabled = false;
+                geminiTipsLoading.classList.add('hidden');
+            }
+        }
+        geminiTipsBtn.addEventListener('click', getEcoTips);
+        
+        // --- "LOGIN" AND "LOGOUT" LOGIC ---
+        
+        // Handle name submission
+        nameForm.addEventListener('submit', e => {
+            e.preventDefault();
+            const userName = userNameInput.value.trim();
+            if (userName) {
+                saveLocalData('ecoUserName', userName);
+                initializeApp(userName);
+            } else {
+                nameError.classList.remove('hidden');
+            }
+        });
+
+        // Handle user reset
+        resetUserBtn.addEventListener('click', () => {
+            // Clear all app data from local storage
+            localStorage.removeItem('ecoUserName');
+            localStorage.removeItem('ecoTotalFootprint');
+            localStorage.removeItem('ecoActivities');
+            localStorage.removeItem('ecoAchievements');
+            // Reload the page to go back to the welcome screen
+            location.reload();
+        });
+
+        // --- STARTUP ---
+        // Check if user is already "logged in"
+        const existingUserName = getLocalData('ecoUserName', null);
+        if (existingUserName) {
+            initializeApp(existingUserName);
+        } else {
+            // Show the welcome screen
+            welcomeContainer.classList.remove('hidden');
+        }
+    });
+    </script>
+    <style> 
+        body { font-family: 'Inter', sans-serif; } 
+        /* Simple spinner for Gemini button */
+        .spinner {
+            border: 2px solid #f3f3f3;
+            border-top: 2px solid #6366f1;
+            border-radius: 50%;
+            width: 16px;
+            height: 16px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    
+    <!-- Welcome "Login" Screen -->
+    <div id="welcomeContainer" class="min-h-screen flex items-center justify-center p-4 hidden">
+        <div class="max-w-md w-full bg-white p-8 rounded-2xl shadow-lg text-center">
+            <h1 class="text-3xl font-bold text-green-700 mb-2">🌱 Welcome to EcoTrack</h1>
+            <p class="text-gray-600 mb-6">Please enter your name to get started.</p>
+            <form id="nameForm" class="space-y-4">
+                <div>
+                    <label for="userNameInput" class="sr-only">Your Name</label>
+                    <input type="text" id="userNameInput" placeholder="Enter your name" required class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500">
+                    <p id="nameError" class="text-red-500 text-sm mt-1 hidden">Please enter a name.</p>
+                </div>
+                <button type="submit" class="w-full bg-green-600 text-white font-semibold py-3 rounded-lg hover:bg-green-700 transition duration-200">Start Tracking</button>
+            </form>
+        </div>
+    </div>
+    
+    <!-- Main App Container -->
+    <div id="appContainer" class="hidden">
+        <header class="bg-white shadow-md p-4 flex flex-wrap justify-between items-center gap-4">
+            <div class="flex items-center gap-3">
+                 <h1 class="text-2xl font-bold text-green-700">🌱 EcoTrack</h1>
+                 <span id="welcomeHeader" class="text-xl font-semibold text-gray-800 hidden sm:inline"></span>
+            </div>
+            <button id="resetUserBtn" class="bg-red-500 text-white px-4 py-2 rounded-lg hover:bg-red-600 transition duration-200 text-sm font-medium">Reset User</button>
+        </header>
+        
+        <!-- Re-organized responsive grid -->
+        <main class="p-4 sm:p-6 md:p-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 md:gap-8">
+            
+            <!-- Left Column: Input & Logs -->
+            <div class="md:col-span-1 xl:col-span-1 space-y-8">
+                <div class="bg-white p-6 rounded-2xl shadow-lg">
+                    <h3 class="text-xl font-bold mb-4 text-gray-800">Log New Activity</h3>
+                    <form id="activityForm" class="space-y-4">
+                        <div>
+                            <label for="transportType" class="block text-sm font-medium text-gray-700">Transport Type</label>
+                            <select id="transportType" name="transportType" required class="mt-1 block w-full pl-3 pr-10 py-2 text-base border-gray-300 focus:outline-none focus:ring-green-500 focus:border-green-500 sm:text-sm rounded-md">
+                                <option value="walking">Walking</option><option value="cycling">Cycling</option><option value="bus">Bus</option>
+                                <option value="train">Train</option><option value="car">Car</option><option value="plane">Airplane</option>
+                            </select>
+                        </div>
+                        <div id="carOptions" class="hidden space-y-2">
+                             <label for="carType" class="block text-sm font-medium text-gray-700">Car Fuel Type</label>
+                             <select id="carType" name="carType" class="mt-1 block w-full pl-3 pr-10 py-2 text-base border-gray-300 focus:outline-none focus:ring-green-500 focus:border-green-500 sm:text-sm rounded-md">
+                                <option value="gasoline">Gasoline</option><option value="diesel">Diesel</option><option value="electric">Electric</option>
+                            </select>
+                        </div>
+                        <div id="planeOptions" class="hidden space-y-2">
+                             <label for="planeType" class="block text-sm font-medium text-gray-700">Flight Type</label>
+                             <select id="planeType" name="planeType" class="mt-1 block w-full pl-3 pr-10 py-2 text-base border-gray-300 focus:outline-none focus:ring-green-500 focus:border-green-500 sm:text-sm rounded-md">
+                                <option value="short">Short Haul (&lt;1500km)</option><option value="medium">Medium Haul (1500-3500km)</option><option value="long">Long Haul (&gt;3500km)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="distance" class="block text-sm font-medium text-gray-700">Distance (km)</label>
+                            <input type="number" id="distance" name="distance" min="0" step="0.1" required class="mt-1 w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500">
+                        </div>
+                        <button type="submit" class="w-full bg-green-600 text-white font-semibold py-3 rounded-lg hover:bg-green-700 transition duration-200">Add Trip</button>
+                    </form>
+                </div>
+                <div class="bg-white p-6 rounded-2xl shadow-lg">
+                    <h3 class="text-xl font-bold mb-4 text-gray-800">Recent Activities</h3>
+                    <ul id="activityLog" class="space-y-3 max-h-96 overflow-y-auto pr-2">
+                        <!-- Activities injected by JS -->
+                    </ul>
+                </div>
+            </div>
+            
+            <!-- Middle Column: Dashboard & AI -->
+            <div class="md:col-span-1 xl:col-span-1 space-y-8">
+                 <div class="bg-white p-6 rounded-2xl shadow-lg">
+                    <h3 class="text-xl font-bold mb-4 text-gray-800">My Dashboard</h3>
+                    <div class="text-center p-6 bg-green-50 rounded-lg border border-green-200">
+                        <p class="text-sm font-medium text-gray-600">Total Carbon Footprint</p>
+                        <p id="totalFootprint" class="text-4xl font-bold text-green-700">0.00 kg CO2</p>
+                    </div>
+                    <div class="mt-6"><canvas id="footprintChart"></canvas></div>
+                 </div>
+                 <div class="bg-white p-6 rounded-2xl shadow-lg">
+                    <h3 class="text-xl font-bold mb-4 text-gray-800">AI-Powered Insights</h3>
+                    <button id="geminiTipsBtn" class="w-full bg-gradient-to-r from-purple-500 to-indigo-600 text-white font-semibold py-3 rounded-lg hover:opacity-90 transition flex items-center justify-center space-x-2 disabled:opacity-50">
+                        <span id="geminiTipsLoading" class="spinner hidden"></span>
+                        <span>✨ Get Personalized Eco-Tips</span>
+                    </button>
+                    <div id="geminiTipsResult" class="mt-4 p-4 bg-gray-50 rounded-lg min-h-[100px] text-gray-700 whitespace-pre-wrap text-sm leading-relaxed">Click the button to get personalized tips based on your recent activities! (Needs 3+ logs)</div>
+                </div>
+            </div>
+
+            <!-- Right Column: Achievements (Spans full width on tablet) -->
+            <div class="md:col-span-2 xl:col-span-1 space-y-8">
+                <div class="bg-white p-6 rounded-2xl shadow-lg">
+                    <h3 class="text-xl font-bold mb-4 text-gray-800">My Achievements</h3>
+                    <div id="achievements" class="space-y-3">
+                        <!-- Achievements injected by JS -->
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+    
+    <!-- Toast Notification -->
+    <div id="toast" class="fixed top-5 right-5 bg-green-600 text-white px-6 py-3 rounded-lg shadow-lg transform translate-x-[120%] transition-transform duration-300 z-50">
+        <p id="toastMessage"></p>
+    </div>
+    
+</body>
+</html>
